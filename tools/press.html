@@ -1,7 +1,7 @@
 <!doctype html><html><head><style>
 body { margin: 0; background: #000; }
 </style></head><body>
-<canvas id="banner" width="960" height="300"></canvas><canvas id="cover" width="630" height="500"></canvas><canvas id="bg" width="128" height="128"></canvas>
+<canvas id="banner" width="960" height="300"></canvas><canvas id="cover" width="630" height="500"></canvas><canvas id="bg" width="128" height="128"></canvas><canvas id="embed" width="960" height="540"></canvas>
 <script src="../src/engine/core.js"></script><script src="../src/engine/sprites.js"></script><script src="../src/engine/font.js"></script>
 <script src="../src/art/characters.js"></script><script src="../src/art/monsters.js"></script><script src="../src/art/logo.js"></script>
 <script>
@@ -88,18 +88,78 @@ function tagline(ctx, text, cx, y, scale) {
   ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(img, Math.round(cx - img.width / 2), Math.round(y - img.height / 2)); ctx.restore();
 }
 
+// ---- One shared look for the whole itch page: the Gilded Halls brick wall, at the game's own pixel size ----
+// Brick pixels are 2 screen pixels everywhere (page background, banner, embed), exactly like the game at 960x540.
+const WALL = { wall: '#3a2f4c', dark: '#231b30', hi: '#54466a', mortar: '#18121f', banner: '#6a1a2c', gold: '#b08a3a', goldD: '#6e5424' };
+function brickCanvas(w, h, seed) {
+  const [c, t] = HC.makeCanvas(w, h);
+  const base = HC.hex(WALL.wall), hi = HC.hex(WALL.hi), mortar = HC.hex(WALL.mortar);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const row = Math.floor(y / 8), off = row & 1 ? 8 : 0, bx = Math.floor((x + off) / 16) % Math.max(1, Math.floor(w / 16)), rx = (x + off) % 16, ry = y % 8;
+    const r = HC.makeRng(seed + bx * 31 + (row % Math.max(1, Math.floor(h / 8))) * 977)();
+    let col = base.map((v) => v * (0.82 + r * 0.3));
+    if (ry === 7 || rx === 15) col = mortar;
+    else if (ry === 0 || rx === 0) col = hi.map((v) => v * (0.85 + r * 0.2));
+    else if (((x * 7 + y * 13 + bx) % 23) === 0) col = col.map((v) => v * 0.78);
+    t.fillStyle = HC.rgb(col); t.fillRect(x, y, 1, 1);
+  }
+  return c;
+}
+// darkness with warm pools of light, like the game's lighting
+function lightPass(ctx, W, H, dark, lights) {
+  const [m, mt] = HC.makeCanvas(W, H);
+  mt.fillStyle = 'rgba(5,3,10,' + dark + ')'; mt.fillRect(0, 0, W, H);
+  mt.globalCompositeOperation = 'destination-out';
+  for (const L of lights) { const g = mt.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r); g.addColorStop(0, 'rgba(0,0,0,' + L.i + ')'); g.addColorStop(1, 'rgba(0,0,0,0)'); mt.fillStyle = g; mt.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2); }
+  ctx.drawImage(m, 0, 0);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const L of lights) if (L.warm) { const g = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r * 0.8); g.addColorStop(0, 'rgba(255,170,60,' + L.warm + ')'); g.addColorStop(1, 'rgba(255,120,40,0)'); ctx.fillStyle = g; ctx.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2); }
+  ctx.restore();
+}
+// small pixel props, drawn at 1 art pixel = 2 banner pixels
+function candle(ctx, x, y) {
+  const [c, t] = HC.makeCanvas(12, 20), P = (col, a, b, w, h) => { t.fillStyle = col; t.fillRect(a, b, w || 1, h || 1); };
+  P(WALL.goldD, 1, 14, 10, 2); P(WALL.gold, 2, 13, 8, 1); P(WALL.goldD, 5, 16, 2, 4);
+  P('#e8dcc0', 3, 7, 2, 6); P('#e8dcc0', 7, 8, 2, 5); P('#b0a488', 4, 7, 1, 6); P('#b0a488', 8, 8, 1, 5);
+  P('#ffd650', 3, 4, 2, 3); P('#fff6c8', 3, 5, 1, 1); P('#ff9a30', 3, 3, 1, 1);
+  P('#ffd650', 7, 5, 2, 3); P('#fff6c8', 7, 6, 1, 1); P('#ff9a30', 8, 4, 1, 1);
+  px(ctx, c, x - 12, y - 20, 2);
+}
+function hangingBanner(ctx, x, y) {
+  const [c, t] = HC.makeCanvas(18, 44), P = (col, a, b, w, h) => { t.fillStyle = col; t.fillRect(a, b, w || 1, h || 1); };
+  P(WALL.gold, 0, 0, 18, 2); P(WALL.goldD, 0, 2, 18, 1);
+  const b = HC.hex(WALL.banner);
+  for (let yy = 3; yy < 44; yy++) for (let xx = 1; xx < 17; xx++) {
+    const tip = yy > 34 && Math.abs(xx - 8.5) < (yy - 34) * 0.9; if (tip) continue;
+    t.fillStyle = HC.rgb(b.map((v) => v * (xx < 3 || xx > 14 ? 0.7 : 1))); t.fillRect(xx, yy, 1, 1);
+  }
+  P(WALL.gold, 8, 12, 2, 2); P(WALL.gold, 6, 14, 6, 1); P(WALL.gold, 8, 15, 2, 6); P(WALL.goldD, 7, 21, 4, 1);
+  px(ctx, c, x - 18, y, 2);
+}
+// the game's own title: flat gold, one-pixel brown shadow, same proportions as the title screen
+function gameTitle(ctx, text, cx, y, scale, color, shadow) {
+  const w = HC.font.measure(text) + 2, h = 9;
+  const [c, t] = HC.makeCanvas(w, h);
+  HC.font.draw(t, text, 0, 0, color, { shadow });
+  ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(c, Math.round(cx - (w * scale) / 2), Math.round(y), w * scale, h * scale); ctx.restore();
+}
+
 Promise.resolve().then(() => {
-  // ---- banner 960x300 ----
+  // ---- banner 960x300: the castle wall, lit by two candles, the sun emblem and the title ----
   {
     const ctx = document.getElementById('banner').getContext('2d'), W = 960, H = 300;
-    sky(ctx, W, H);
-    sunGlow(ctx, 130, 140, 250);
-    px(ctx, castleCanvas(3), 735, 168, 1);
-    haze(ctx, W, 210, 90, 'rgba(10,5,16,0.95)');
-    ctx.fillStyle = '#06030a'; for (let x = 0; x < W; x += 2) { const h = 284 + Math.round(Math.sin(x * 0.012) * 6 + Math.sin(x * 0.05) * 2); ctx.fillRect(x, h, 2, 40); }
-    const sun = HC.art.sun.glow; px(ctx, sun, 130 - sun.width * 1.5, 140 - sun.height * 1.5, 3);
-    title(ctx, 'HOLLOWCROWN', 545, 124, 8);
-    tagline(ctx, 'A PRINCESS OF LIGHT. A CASTLE THAT FORGOT THE SUN.', 545, 182, 2);
+    px(ctx, brickCanvas(480, 150, 7), 0, 0, 2);
+    hangingBanner(ctx, 120, 0); hangingBanner(ctx, 876, 0);
+    candle(ctx, 250, 214); candle(ctx, 734, 214);
+    lightPass(ctx, W, H, 0.86, [
+      { x: 480, y: 110, r: 250, i: 0.55, warm: 0.1 },
+      { x: 238, y: 196, r: 95, i: 0.7, warm: 0.38 }, { x: 722, y: 196, r: 95, i: 0.7, warm: 0.38 },
+    ]);
+    const sun = HC.art.sun.glow; px(ctx, sun, 480 - sun.width, 14, 2);
+    gameTitle(ctx, 'HOLLOWCROWN', 480, 158, 6, '#ffd650', '#5a3a10');
+    gameTitle(ctx, 'A PRINCESS OF LIGHT. A CASTLE THAT FORGOT THE SUN.', 480, 226, 2, '#a89ab8', '#05030b');
+    const g = ctx.createLinearGradient(0, H - 46, 0, H); g.addColorStop(0, 'rgba(18,12,28,0)'); g.addColorStop(1, 'rgba(18,12,28,1)');
+    ctx.fillStyle = g; ctx.fillRect(0, H - 46, W, 46);
   }
   // ---- cover 630x500: just the sun, on a transparent background ----
   {
@@ -107,20 +167,29 @@ Promise.resolve().then(() => {
     ctx.imageSmoothingEnabled = false;
     const sun = HC.art.sun.glow; ctx.drawImage(sun, Math.round(W / 2 - sun.width * 3), Math.round(H / 2 - sun.height * 3), sun.width * 6, sun.height * 6);
   }
-  // ---- background tile 128x128: dark bricks with golden glints ----
+  // ---- page background tile 128x128: the same bricks, in shadow ----
   {
-    const [c, t] = HC.makeCanvas(64, 64);
-    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      const row = Math.floor(y / 8), off = row & 1 ? 8 : 0, rx = (x + off) % 16, ry = y % 8;
-      const r = HC.makeRng(Math.floor((x + off) / 16) * 31 + row * 7)();
-      let col = HC.hex('#160e1f').map((v, i) => v * (0.85 + r * 0.3) + (r > 0.8 ? [14, 7, 0][i] : 0));
-      if (ry === 7 || rx === 15) col = HC.hex('#0a060e');
-      else if (ry === 0) col = r > 0.6 ? HC.hex('#3a2616') : HC.hex('#221830');
-      t.fillStyle = HC.rgb(col); t.fillRect(x, y, 1, 1);
+    const ctx = document.getElementById('bg').getContext('2d');
+    px(ctx, brickCanvas(64, 64, 7), 0, 0, 2);
+    ctx.fillStyle = 'rgba(5,3,10,0.84)'; ctx.fillRect(0, 0, 128, 128);
+  }
+  // ---- embed background 960x540 (behind "Run game"): the hall in the dark, no text ----
+  {
+    const ctx = document.getElementById('embed').getContext('2d'), W = 960, H = 540;
+    px(ctx, brickCanvas(480, 92, 7), 0, 0, 2);
+    const floor = [HC.hex('#2a2a3e'), HC.hex('#24243a')];
+    for (let y = 184; y < H; y += 2) for (let x = 0; x < W; x += 2) {
+      const tx = Math.floor(x / 32), ty = Math.floor((y - 184) / 32);
+      ctx.fillStyle = (x % 32 === 0 || (y - 184) % 32 === 0) ? '#15121f' : HC.rgb(floor[(tx + ty) & 1]);
+      ctx.fillRect(x, y, 2, 2);
     }
-    const gl = HC.makeRng(5);
-    for (let i = 0; i < 14; i++) { t.fillStyle = gl() < 0.4 ? '#ffd650' : '#a0681c'; t.fillRect(gl.int(0, 63), gl.int(0, 63), 1, 1); }
-    px(document.getElementById('bg').getContext('2d'), c, 0, 0, 2);
+    ctx.fillStyle = '#5a1626'; ctx.fillRect(448, 184, 64, H - 184); ctx.fillStyle = '#b08a3a'; ctx.fillRect(448, 184, 2, H - 184); ctx.fillRect(510, 184, 2, H - 184);
+    hangingBanner(ctx, 300, 40); hangingBanner(ctx, 696, 40);
+    candle(ctx, 200, 150); candle(ctx, 784, 150);
+    lightPass(ctx, W, H, 0.9, [
+      { x: 480, y: 330, r: 300, i: 0.45, warm: 0.06 },
+      { x: 188, y: 132, r: 90, i: 0.7, warm: 0.38 }, { x: 772, y: 132, r: 90, i: 0.7, warm: 0.38 },
+    ]);
   }
   window.__done = true;
 });
